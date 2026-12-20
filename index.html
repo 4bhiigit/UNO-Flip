@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><title>Flip Clash</title>
 <meta name="claude:search" content="Flip Clash is a real-time multiplayer two-sided card game similar to UNO Flip, built for landscape phones. A bright cartoon world with a green island, sky and drifting clouds turns into a night world on the Dark side. Players appear as avatar frames around the table with fanned card backs, a glowing turn frame, a spinning direction arrow, a big CALL UNO button, catch penalties, wild challenges, emoji chat and scoring to 500.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"></script>
 <style>
 :root{--mut:#d3d7dc;--ac:#e53935;--cw:min(17vh,11.5vw);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html,body{height:100%;margin:0;overflow:hidden}
@@ -217,12 +218,12 @@ function sub(){
 function bubble(e){const d=document.createElement('div');d.className='bub';d.style.marginLeft=(rnd(120)-60)+'px';d.innerHTML=esc(e.e)+'<small>'+esc(e.n)+'</small>';document.getElementById('fx').appendChild(d);setTimeout(()=>d.remove(),2300);beep(880,.08)}
 const emote=e=>db.doc(`rooms/${code}/emotes/${me.id}`).set({id:me.id,n:me.name,e,t:Date.now()}).catch(()=>{});
 function myName(){const n=document.getElementById('nm').value.trim();if(!n){msg='Enter your name first';home();return null}me.name=n;LS('fc_name',n);return n}
-async function create(){if(!myName())return;try{code=mk();await db.doc('rooms/'+code).set({status:'lobby',host:me.id,v:0});await joinDoc();sub()}catch(e){code=null;msg='Could not create room (do you have edit access?)';home()}}
+async function create(){if(!myName())return;try{code=mk();await db.doc('rooms/'+code).set({status:'lobby',host:me.id,v:0});await joinDoc();sub()}catch(e){code=null;msg='Could not create room. Check your connection and try again.';home()}}
 async function join(){if(!myName())return;const c=document.getElementById('cd').value.trim().toUpperCase();
   if(c.length!=4){msg='Enter the 4-letter room code';return home()}
   try{const s=await db.doc('rooms/'+c).get();if(!s.exists){msg='Room not found';return home()}
   const d=s.data();if(d.status!='lobby'&&!(d.order||[]).includes(me.id)){msg='Game already started';return home()}
-  code=c;await joinDoc();sub()}catch(e){code=null;msg='Could not join (ask the host for access)';home()}}
+  code=c;await joinDoc();sub()}catch(e){code=null;msg='Could not join room. Check your connection and try again.';home()}}
 async function mut(fn,turn){
   if(!R||R.status!='play'||(turn&&R.order[R.turn]!=me.id))return;
   const s=JSON.parse(JSON.stringify(R));if(turn)s.vul=null;fn(s);s.v=R.v+1;R=s;render();
@@ -369,7 +370,140 @@ function render(){
   dots.forEach(d=>{d.x+=d.vx;d.y+=d.vy;if(d.y<-d.r)d.y=H+d.r;if(d.x<-d.r)d.x=W+d.r;if(d.x>W+d.r)d.x=-d.r;
    const a=d.a*(.6+.4*Math.sin(t/1400+d.ph)),g=x.createRadialGradient(d.x,d.y,0,d.x,d.y,d.r);g.addColorStop(0,`rgba(${col},${a})`);g.addColorStop(1,`rgba(${col},0)`);x.fillStyle=g;x.beginPath();x.arc(d.x,d.y,d.r,0,6.3);x.fill()})})(0)})();
 document.querySelectorAll('.fsb').forEach(b=>b.onclick=goFS);
+/* ---------- Supabase adapter ---------- */
+const SUPABASE_URL='https://xvtgvmdvqfwcwzhlweal.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY='sb_publishable_BXVjoqljjjk2ZWqG_8gTPg_ImRWYY4Y';
+function makeSupabaseDB(sb){
+  let seq=0;
+  const parse=path=>{
+    const p=path.split('/').filter(Boolean);
+    if(p.length===2&&p[0]==='rooms')return{table:'rooms',room:p[1],id:null};
+    if(p.length===4&&p[0]==='rooms'&&(p[2]==='players'||p[2]==='emotes'))return{table:p[2],room:p[1],id:p[3]};
+    throw new Error('Unsupported path: '+path);
+  };
+  const parseCol=path=>{
+    const p=path.split('/').filter(Boolean);
+    if(p.length===3&&p[0]==='rooms'&&(p[2]==='players'||p[2]==='emotes'))return{table:p[2],room:p[1]};
+    throw new Error('Unsupported collection path: '+path);
+  };
+  const snapDoc=row=>({exists:!!row,data:()=>row?row.data:undefined});
+  const snapCol=rows=>({docs:[...rows.values()].map(d=>({data:()=>d}))});
+  return{
+    doc(path){
+      const t=parse(path);
+      return{
+        async get(){
+          const q=t.table==='rooms'
+            ?sb.from('rooms').select('data').eq('code',t.room).maybeSingle()
+            :sb.from(t.table).select('data').eq('room',t.room).eq('id',t.id).maybeSingle();
+          const{data,error}=await q;
+          if(error)throw error;
+          return snapDoc(data);
+        },
+        async set(val){
+          const row=t.table==='rooms'
+            ?{code:t.room,data:val,updated_at:new Date().toISOString()}
+            :{room:t.room,id:t.id,data:val};
+          const{error}=await sb.from(t.table).upsert(row,{onConflict:t.table==='rooms'?'code':'room,id'});
+          if(error)throw error;
+        },
+        async delete(){
+          const q=t.table==='rooms'
+            ?sb.from('rooms').delete().eq('code',t.room)
+            :sb.from(t.table).delete().eq('room',t.room).eq('id',t.id);
+          const{error}=await q;
+          if(error)throw error;
+        },
+        onSnapshot(cb,onErr){
+          let alive=true,lastSig=null,rev=0;
+          const emit=row=>{
+            if(!alive)return;
+            const sig=row?JSON.stringify(row.data):'__missing__';
+            if(sig===lastSig)return;
+            lastSig=sig;
+            cb(snapDoc(row));
+          };
+          const pull=async()=>{
+            const r0=rev;
+            const q=t.table==='rooms'
+              ?sb.from('rooms').select('data').eq('code',t.room).maybeSingle()
+              :sb.from(t.table).select('data').eq('room',t.room).eq('id',t.id).maybeSingle();
+            const{data,error}=await q;
+            if(error){if(alive&&onErr)onErr(error);return}
+            if(r0!==rev)return;
+            emit(data);
+          };
+          pull();
+          const filter=t.table==='rooms'?'code=eq.'+t.room:'room=eq.'+t.room;
+          const ch=sb.channel(`doc:${t.table}:${t.room}:${++seq}`)
+            .on('postgres_changes',{event:'INSERT',schema:'public',table:t.table,filter},pl=>{
+              if(pl.new&&(t.table==='rooms'||pl.new.id===t.id)){rev++;emit({data:pl.new.data})}
+            })
+            .on('postgres_changes',{event:'UPDATE',schema:'public',table:t.table,filter},pl=>{
+              if(pl.new&&(t.table==='rooms'||pl.new.id===t.id)){rev++;emit({data:pl.new.data})}
+            })
+            .subscribe(st=>{
+              if(st==='SUBSCRIBED')pull();
+              else if((st==='CHANNEL_ERROR'||st==='TIMED_OUT')&&alive&&onErr)onErr(new Error(st));
+            });
+          return()=>{alive=false;sb.removeChannel(ch)};
+        }
+      };
+    },
+    collection(path){
+      const t=parseCol(path);
+      return{
+        onSnapshot(cb,onErr){
+          let alive=true,rows=new Map(),lastSig=null,rev=0;
+          const emit=force=>{
+            if(!alive)return;
+            const sig=JSON.stringify([...rows.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
+            if(!force&&sig===lastSig)return;
+            lastSig=sig;
+            cb(snapCol(rows));
+          };
+          const pull=async()=>{
+            const r0=rev;
+            const{data,error}=await sb.from(t.table).select('id,data').eq('room',t.room);
+            if(error){if(alive&&onErr)onErr(error);return}
+            if(r0!==rev)return;
+            const next=new Map();
+            (data||[]).forEach(r=>next.set(r.id,r.data));
+            rows=next;
+            emit(lastSig===null);
+          };
+          pull();
+          const filter='room=eq.'+t.room;
+          let ch=sb.channel(`col:${t.table}:${t.room}:${++seq}`)
+            .on('postgres_changes',{event:'INSERT',schema:'public',table:t.table,filter},pl=>{
+              if(pl.new&&pl.new.id){rev++;rows.set(pl.new.id,pl.new.data);emit(false)}
+            })
+            .on('postgres_changes',{event:'UPDATE',schema:'public',table:t.table,filter},pl=>{
+              if(pl.new&&pl.new.id){rev++;rows.set(pl.new.id,pl.new.data);emit(false)}
+            });
+          if(t.table==='players'){
+            ch=ch.on('postgres_changes',{event:'DELETE',schema:'public',table:t.table},pl=>{
+              if(pl.old&&pl.old.room===t.room){rev++;if(rows.delete(pl.old.id))emit(false)}
+            });
+          }
+          ch.subscribe(st=>{
+            if(st==='SUBSCRIBED')pull();
+            else if((st==='CHANNEL_ERROR'||st==='TIMED_OUT')&&alive&&onErr)onErr(new Error(st));
+          });
+          return()=>{alive=false;sb.removeChannel(ch)};
+        }
+      };
+    }
+  };
+}
 render();
-const to=setTimeout(()=>{if(!db){msg='Could not connect. Open this page signed in, with edit/contributor access.';render()}},10000);
-try{claude.use('db').then(d=>{clearTimeout(to);db=d;if(!d)msg='Real-time is unavailable here. Open it signed in with contributor access.';render()})}catch(e){msg='Real-time is unavailable here.';render()}
+try{
+  if(!window.supabase||typeof window.supabase.createClient!=='function')throw new Error('Supabase SDK missing');
+  const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+  db=makeSupabaseDB(sb);
+  render();
+}catch(e){
+  msg='Real-time is unavailable here. Check your internet connection and reload.';
+  render();
+}
 </script></body></html>
